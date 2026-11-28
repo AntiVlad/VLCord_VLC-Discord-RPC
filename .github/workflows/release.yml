@@ -6,74 +6,103 @@ on:
       - 'v*'
 
 jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build tests
+        run: |
+          cmake -S . -B build-test \
+            -DBUILD_PLUGIN=OFF \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_FLAGS="-O1 -g -fsanitize=address,undefined -Werror"
+          cmake --build build-test
+
+      - name: Run unit tests
+        run: ctest --test-dir build-test --output-on-failure
+
   build-x86-x64:
+    needs: test-linux
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        arch: [x86, x64]
         include:
           - arch: x86
+            processor: i686
             compiler: i686-w64-mingw32-gcc
             vlc_lib: vlccore32
           - arch: x64
+            processor: x86_64
             compiler: x86_64-w64-mingw32-gcc
             vlc_lib: vlccore
-    
+
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install MinGW
         run: sudo apt-get update && sudo apt-get install -y mingw-w64
-        
-      - name: Compile
+
+      - name: Compile via CMake
         run: |
-          ${{ matrix.compiler }} -shared -o libdiscord_rpc_plugin.dll \
-            src/plugin.c src/discord_rpc.c src/artwork.c src/presence.c src/json.c \
-            -Iinclude -Iinclude/vlc/plugins -Isrc \
-            -D__PLUGIN__ -D_WIN32_WINNT=0x0601 \
-            -Llib -l${{ matrix.vlc_lib }} -lwinhttp -lws2_32 -static-libgcc
-            
+          cmake -S . -B build-${{ matrix.arch }} \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.processor }} \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler }} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_PLUGIN=ON \
+            -DBUILD_TESTING=OFF \
+            -DVLC_CORE_LIB=${{ matrix.vlc_lib }}
+          cmake --build build-${{ matrix.arch }}
+
       - name: Create ZIP
-        run: zip vlcord-${{ matrix.arch }}.zip libdiscord_rpc_plugin.dll
-        
+        run: zip -j vlcord-${{ matrix.arch }}.zip build-${{ matrix.arch }}/libvlcord_plugin.dll
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: vlcord-${{ matrix.arch }}
           path: vlcord-${{ matrix.arch }}.zip
-          
+
   build-arm64:
+    needs: test-linux
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install llvm-mingw
         run: |
-          wget https://github.com/mstorsjo/llvm-mingw/releases/download/20240606/llvm-mingw-20240606-ucrt-ubuntu-20.04-x86_64.tar.xz
-          tar -xf llvm-mingw-20240606-ucrt-ubuntu-20.04-x86_64.tar.xz
-          echo "$(pwd)/llvm-mingw-20240606-ucrt-ubuntu-20.04-x86_64/bin" >> $GITHUB_PATH
-          
-      - name: Generate arm64 import lib
+          TAR="llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          SHA="e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701"
+          curl -fsSLO "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/${TAR}"
+          echo "${SHA}  ${TAR}" | sha256sum -c -
+          tar -xf "${TAR}"
+          echo "$(pwd)/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Generate ARM64 import lib
+        run: llvm-dlltool -m arm64 -d libvlccore.def -l lib/libvlccore-arm64.a
+
+      - name: Compile via CMake
         run: |
-          llvm-dlltool -m arm64 -d libvlccore.def -l lib/libvlccore-arm64.a
-          
-      - name: Compile
-        run: |
-          aarch64-w64-mingw32-gcc -shared -o libdiscord_rpc_plugin.dll \
-            src/plugin.c src/discord_rpc.c src/artwork.c src/presence.c src/json.c \
-            -Iinclude -Iinclude/vlc/plugins -Isrc \
-            -D__PLUGIN__ -D_WIN32_WINNT=0x0601 \
-            -Llib -lvlccore-arm64 -lwinhttp -lws2_32 -static-libgcc
-            
+          cmake -S . -B build-arm64 \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-w64-mingw32-gcc \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_PLUGIN=ON \
+            -DBUILD_TESTING=OFF \
+            -DVLC_CORE_LIB=vlccore-arm64
+          cmake --build build-arm64
+
       - name: Create ZIP
-        run: zip vlcord-arm64.zip libdiscord_rpc_plugin.dll
-        
+        run: zip -j vlcord-arm64.zip build-arm64/libvlcord_plugin.dll
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: vlcord-arm64
           path: vlcord-arm64.zip
-          
+
   release:
     needs: [build-x86-x64, build-arm64]
     runs-on: ubuntu-latest
@@ -84,10 +113,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          name: VLCord ${{ github.ref_name }}
+          generate_release_notes: true
           files: |
             artifacts/vlcord-x86/vlcord-x86.zip
             artifacts/vlcord-x64/vlcord-x64.zip

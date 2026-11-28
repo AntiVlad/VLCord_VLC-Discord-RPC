@@ -4,8 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// Simple light string helper for JSON fields
+/* Extract the string value for a JSON object key, decoding escapes to UTF-8. */
 bool json_extract_string(const char *json, const char *key, char *out_val, size_t out_max);
-bool json_extract_int(const char *json, const char *key, int *out_val);
 
-#endif // JSON_H
+/* Escape a UTF-8 string for safe inclusion inside a JSON string literal (RFC 8259). */
+bool json_escape_string(const char *in, char *out, size_t out_max);
+
+#endif /* JSON_H */

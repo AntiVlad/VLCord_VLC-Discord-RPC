@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build tests
+        run: |
+          cmake -S . -B build-test \
+            -DBUILD_PLUGIN=OFF \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_FLAGS="-O1 -g -fsanitize=address,undefined -Werror"
+          cmake --build build-test
+
+      - name: Run unit tests
+        run: ctest --test-dir build-test --output-on-failure
+
+  build-windows:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86
+            processor: i686
+            compiler: i686-w64-mingw32-gcc
+            vlc_lib: vlccore32
+          - arch: x64
+            processor: x86_64
+            compiler: x86_64-w64-mingw32-gcc
+            vlc_lib: vlccore
+          - arch: arm64
+            processor: aarch64
+            compiler: aarch64-w64-mingw32-gcc
+            vlc_lib: vlccore-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        if: matrix.arch != 'arm64'
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+
+      - name: Install llvm-mingw (ARM64)
+        if: matrix.arch == 'arm64'
+        run: |
+          TAR="llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          SHA="e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701"
+          curl -fsSLO "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/${TAR}"
+          echo "${SHA}  ${TAR}" | sha256sum -c -
+          tar -xf "${TAR}"
+          echo "$(pwd)/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Generate ARM64 import library
+        if: matrix.arch == 'arm64'
+        run: llvm-dlltool -m arm64 -d libvlccore.def -l lib/libvlccore-arm64.a
+
+      - name: Configure and build plugin (${{ matrix.arch }})
+        run: |
+          cmake -S . -B build-${{ matrix.arch }} \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.processor }} \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler }} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_PLUGIN=ON \
+            -DBUILD_TESTING=OFF \
+            -DVLC_CORE_LIB=${{ matrix.vlc_lib }}
+          cmake --build build-${{ matrix.arch }}
+          test -f build-${{ matrix.arch }}/libvlcord_plugin.dll
